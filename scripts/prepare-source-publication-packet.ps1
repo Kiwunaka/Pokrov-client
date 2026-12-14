@@ -5,6 +5,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "release-input.ps1")
 $root = Split-Path -Parent $PSScriptRoot
 $seedPath = Join-Path $root "config\source-publication-packet.seed.json"
 $defaultOutputDir = "build\source-publication-packet"
@@ -760,8 +761,8 @@ try {
   Assert-BuildInputPath -Path $releaseHandoffPath -AllowedRoot $seed.input_roots.release_handoff -InputName "release_handoff"
   Assert-BuildInputPath -Path $publicationDryRunPath -AllowedRoot $seed.input_roots.publication_dry_run -InputName "publication_dry_run"
 
-  $releaseHandoff = Get-Content -Raw -LiteralPath $releaseHandoffPath | ConvertFrom-Json
-  $publicationDryRun = Get-Content -Raw -LiteralPath $publicationDryRunPath | ConvertFrom-Json
+  $releaseHandoff = Read-ReleaseInputJson -Path $releaseHandoffPath
+  $publicationDryRun = Read-ReleaseInputJson -Path $publicationDryRunPath
 
   $blockingErrors = [System.Collections.Generic.List[string]]::new()
 

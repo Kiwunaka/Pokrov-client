@@ -159,6 +159,8 @@ def scan_text(text: str, allowed_hosts: Iterable[str] = ()) -> list[SecretFindin
 def plan_import(source: Path, staging: Path, policy: ImportPolicy, apply: bool = False) -> ImportResult:
     source = source.resolve()
     staging = staging.resolve()
+    if not source.is_dir():
+        raise ValueError(f"source directory not found: {source}")
     _validate_staging_path(source, staging, apply=apply)
 
     included: list[ImportItem] = []
@@ -185,6 +187,9 @@ def plan_import(source: Path, staging: Path, policy: ImportPolicy, apply: bool =
             destination = staging / Path(relative_path)
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(file_path, destination)
+
+    if not included and not blocked:
+        raise ValueError(f"source directory contains no files matching the allowlist: {source}")
 
     return ImportResult(
         source=str(source),
@@ -215,7 +220,10 @@ def main(argv: Iterable[str] | None = None) -> int:
     parser.add_argument("--apply", action="store_true", help="Copy included files to staging. Omit for dry-run.")
     args = parser.parse_args(list(argv) if argv is not None else None)
 
-    result = plan_import(args.source, args.staging, load_policy(args.policy), apply=args.apply)
+    try:
+        result = plan_import(args.source, args.staging, load_policy(args.policy), apply=args.apply)
+    except ValueError as error:
+        parser.error(str(error))
     if args.manifest:
         write_manifest(result, args.manifest)
 

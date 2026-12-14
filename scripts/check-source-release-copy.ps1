@@ -86,6 +86,18 @@ if (-not [string]::IsNullOrWhiteSpace($ReleaseNotesPath)) {
   )
 }
 
+# The required footer alone cannot rule out an extra binary download claim.
+# This read-only check also reports the local Android and Windows output layout.
+$checklist = Join-Path $root "tools/release_checklist.py"
+$checklistArgs = @()
+if (-not [string]::IsNullOrWhiteSpace($ReleaseNotesPath)) {
+  $checklistArgs += @("--notes", (Resolve-Path -LiteralPath $ReleaseNotesPath).ProviderPath)
+}
+python $checklist @checklistArgs
+if ($LASTEXITCODE -ne 0) {
+  $errors.Add("Source-only platform and release claim checklist failed.")
+}
+
 if ($errors.Count -gt 0) {
   Write-Host "Source release copy check failed." -ForegroundColor Red
   $errors | ForEach-Object { Write-Host $_ }

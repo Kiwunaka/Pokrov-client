@@ -31,6 +31,12 @@ pubspec.lock
 
 # Generated local config
 config/local/
+apps/android_shell/android/local.properties
+
+# Local native artifacts are not part of a source snapshot
+apps/android_shell/android/app/libs/*.aar
+apps/android_shell/android/app/src/**/jniLibs/**/*.so
+apps/windows_shell/windows/runner/resources/runtime/
 
 # Local logs and reports
 *.log

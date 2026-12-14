@@ -12,7 +12,8 @@ source inventory lives in
 and is verified against locally generated `pubspec.lock` files when present by
 [`tests/test_release_provenance.py`](../tests/test_release_provenance.py).
 
-The table below records the first direct dependency pass. The inventory file is
+The table below is the historical first direct dependency pass, not the current
+resolution or a new compatibility assessment. The inventory file is
 the source-release gate for exact transitive Dart/Flutter package names and
 versions.
 
@@ -45,14 +46,31 @@ package list must be updated before a source release claim.
 
 ## Current Transitive Inventory Evidence
 
-- Inventory date: `2026-06-13`.
-- Source: seven local `pubspec.lock` files across Android, Windows, and
-  shared packages.
-- Current inventory size: 93 unique Dart/Flutter packages.
+- Inventory date: `2026-12-14`, Flutter `3.44.6`, Dart `3.12.2`.
+- Source: all seven generated `pubspec.lock` files across Android, Windows,
+  and shared packages. Clean online and cached offline bootstraps produced
+  identical locks during this check. Locks are ignored; this records a
+  resolution, not a promise that future resolutions cannot change.
+- 92 packages: 83 hosted, four SDK packages and five local packages.
+  Compared with the previous seed, 43 versions changed, `jni_util` was
+  added and `petitparser`, `typed_data` and `xml` were removed.
+- Each hosted package records the archive SHA-256 selected by pub and the
+  SHA-256 of its primary `LICENSE`. `archive` and `image` also record
+  `LICENSE-other.md`. These are metadata checks, not legal sign-off:
+  preserve third-party notices, including the additional text in
+  `vector_math/LICENSE`. The current primary files for `image` and `zxing2`
+  identify MIT and BSD-3-Clause respectively, unlike the historical table.
+- Verify from the repository root after dependency resolution, not just
+  from a fresh checkout without locks. Set `PUB_CACHE` if using a custom
+  cache location:
+
+```powershell
+.\scripts\bootstrap-workspace.ps1
+python -m pytest tests/test_release_provenance.py
+```
+
 - Allowed source-release license families: `MIT`, `BSD-3-Clause`,
   `Apache-2.0`, repository `GPL-3.0`, and Flutter SDK BSD-style licensing.
-- Required verification:
-  `python -m pytest tests/test_release_provenance.py`.
 
 This is source-release evidence only. Public binary releases still require a
 fresh native/runtime review for bundled runtime artifacts, platform build

@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 import 'package:pokrov_core_domain/core_domain.dart';
 import 'package:pokrov_runtime_engine/runtime_engine.dart';
 
@@ -102,9 +103,10 @@ void main() {
       }
     });
 
-    final platformDirectory = Directory('${root.path}\\android')
+    final platformDirectory = Directory(p.join(root.path, 'android'))
       ..createSync(recursive: true);
-    File('${platformDirectory.path}\\libcore.aar').writeAsStringSync('stub');
+    File(p.join(platformDirectory.path, 'libcore.aar'))
+        .writeAsStringSync('stub');
 
     final engine = createRuntimeEngine(
       hostPlatform: HostPlatform.android,
@@ -376,9 +378,10 @@ void main() {
       }
     });
 
-    final platformDirectory = Directory('${root.path}\\windows')
+    final platformDirectory = Directory(p.join(root.path, 'windows'))
       ..createSync(recursive: true);
-    File('${platformDirectory.path}\\libcore.dll').writeAsStringSync('stub');
+    File(p.join(platformDirectory.path, 'libcore.dll'))
+        .writeAsStringSync('stub');
 
     final engine = createRuntimeEngine(
       hostPlatform: HostPlatform.windows,
@@ -405,13 +408,14 @@ void main() {
     });
 
     final executableDirectory = Directory(
-      '${root.path}\\Pokrov.app\\Contents\\MacOS',
+      p.join(root.path, 'Pokrov.app', 'Contents', 'MacOS'),
     )..createSync(recursive: true);
     final runtimeDirectory = Directory(
-      '${root.path}\\Pokrov.app\\Contents\\Frameworks\\Runtime',
+      p.join(root.path, 'Pokrov.app', 'Contents', 'Frameworks', 'Runtime'),
     )..createSync(recursive: true);
-    File('${runtimeDirectory.path}\\libcore.dylib').writeAsStringSync('stub');
-    File('${runtimeDirectory.path}\\HiddifyCli').writeAsStringSync('stub');
+    File(p.join(runtimeDirectory.path, 'libcore.dylib'))
+        .writeAsStringSync('stub');
+    File(p.join(runtimeDirectory.path, 'HiddifyCli')).writeAsStringSync('stub');
 
     final engine = createRuntimeEngine(
       hostPlatform: HostPlatform.macos,
@@ -436,9 +440,10 @@ void main() {
       }
     });
 
-    final platformDirectory = Directory('${root.path}\\windows')
+    final platformDirectory = Directory(p.join(root.path, 'windows'))
       ..createSync(recursive: true);
-    File('${platformDirectory.path}\\libcore.dll').writeAsStringSync('stub');
+    File(p.join(platformDirectory.path, 'libcore.dll'))
+        .writeAsStringSync('stub');
     final bindings = _FakeDesktopBindings();
 
     final engine = DesktopRuntimeEngine(
@@ -464,13 +469,13 @@ void main() {
     expect(await stagedFile.readAsString(), contains('"inbounds"'));
     expect(
       Directory(
-        '${stagedFile.parent.parent.parent.path}\\data',
+        p.join(stagedFile.parent.parent.parent.path, 'data'),
       ).existsSync(),
       isTrue,
     );
     expect(
       Directory(
-        '${stagedFile.parent.parent.path}\\data',
+        p.join(stagedFile.parent.parent.path, 'data'),
       ).existsSync(),
       isTrue,
     );
@@ -486,9 +491,10 @@ void main() {
       }
     });
 
-    final platformDirectory = Directory('${root.path}\\windows')
+    final platformDirectory = Directory(p.join(root.path, 'windows'))
       ..createSync(recursive: true);
-    File('${platformDirectory.path}\\libcore.dll').writeAsStringSync('stub');
+    File(p.join(platformDirectory.path, 'libcore.dll'))
+        .writeAsStringSync('stub');
     final bindings = _FakeDesktopBindings();
 
     final engine = DesktopRuntimeEngine(
@@ -527,9 +533,10 @@ void main() {
       }
     });
 
-    final platformDirectory = Directory('${root.path}\\windows')
+    final platformDirectory = Directory(p.join(root.path, 'windows'))
       ..createSync(recursive: true);
-    File('${platformDirectory.path}\\libcore.dll').writeAsStringSync('stub');
+    File(p.join(platformDirectory.path, 'libcore.dll'))
+        .writeAsStringSync('stub');
     final bindings = _FakeDesktopBindings(setupResult: 'setup failed');
 
     final engine = DesktopRuntimeEngine(
@@ -555,9 +562,10 @@ void main() {
       }
     });
 
-    final platformDirectory = Directory('${root.path}\\windows')
+    final platformDirectory = Directory(p.join(root.path, 'windows'))
       ..createSync(recursive: true);
-    File('${platformDirectory.path}\\libcore.dll').writeAsStringSync('stub');
+    File(p.join(platformDirectory.path, 'libcore.dll'))
+        .writeAsStringSync('stub');
     final bindings = _FakeDesktopBindings(startResult: 'start failed');
 
     final engine = DesktopRuntimeEngine(
@@ -593,9 +601,10 @@ void main() {
       }
     });
 
-    final platformDirectory = Directory('${root.path}\\windows')
+    final platformDirectory = Directory(p.join(root.path, 'windows'))
       ..createSync(recursive: true);
-    File('${platformDirectory.path}\\libcore.dll').writeAsStringSync('stub');
+    File(p.join(platformDirectory.path, 'libcore.dll'))
+        .writeAsStringSync('stub');
     final bindings = _FakeDesktopBindings(parseResult: 'parse failed');
 
     final engine = DesktopRuntimeEngine(
@@ -629,9 +638,10 @@ void main() {
       }
     });
 
-    final platformDirectory = Directory('${root.path}\\windows')
+    final platformDirectory = Directory(p.join(root.path, 'windows'))
       ..createSync(recursive: true);
-    File('${platformDirectory.path}\\libcore.dll').writeAsStringSync('stub');
+    File(p.join(platformDirectory.path, 'libcore.dll'))
+        .writeAsStringSync('stub');
     final bindings = _FakeDesktopBindings(
       changeOptionsResult: 'options failed',
     );
@@ -670,9 +680,10 @@ void main() {
       }
     });
 
-    final platformDirectory = Directory('${root.path}\\windows')
+    final platformDirectory = Directory(p.join(root.path, 'windows'))
       ..createSync(recursive: true);
-    File('${platformDirectory.path}\\libcore.dll').writeAsStringSync('stub');
+    File(p.join(platformDirectory.path, 'libcore.dll'))
+        .writeAsStringSync('stub');
     final bindings = _FakeDesktopBindings(stopResult: 'stop failed');
 
     final engine = DesktopRuntimeEngine(
@@ -710,9 +721,10 @@ void main() {
       }
     });
 
-    final platformDirectory = Directory('${root.path}\\windows')
+    final platformDirectory = Directory(p.join(root.path, 'windows'))
       ..createSync(recursive: true);
-    File('${platformDirectory.path}\\libcore.dll').writeAsStringSync('stub');
+    File(p.join(platformDirectory.path, 'libcore.dll'))
+        .writeAsStringSync('stub');
     final bindings = _FakeDesktopBindings();
 
     final engine = DesktopRuntimeEngine(
@@ -764,9 +776,10 @@ void main() {
       }
     });
 
-    final platformDirectory = Directory('${root.path}\\windows')
+    final platformDirectory = Directory(p.join(root.path, 'windows'))
       ..createSync(recursive: true);
-    File('${platformDirectory.path}\\libcore.dll').writeAsStringSync('stub');
+    File(p.join(platformDirectory.path, 'libcore.dll'))
+        .writeAsStringSync('stub');
     final bindings = _FakeDesktopBindings();
 
     final engine = DesktopRuntimeEngine(

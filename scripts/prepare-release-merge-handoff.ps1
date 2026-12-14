@@ -7,6 +7,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "release-input.ps1")
 $root = Split-Path -Parent $PSScriptRoot
 $defaultOutputDir = "build\release-merge-handoff"
 $rulesetReportMaxAgeHours = 24
@@ -35,7 +36,7 @@ function Read-JsonFile {
   if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
     throw "Required release merge handoff input not found: $Path"
   }
-  return Get-Content -Raw -LiteralPath $Path | ConvertFrom-Json
+  return Read-ReleaseInputJson -Path $Path
 }
 
 function Get-InputFingerprint {
@@ -102,7 +103,7 @@ function Assert-InputFingerprintIntegrity {
     -not [string]::IsNullOrWhiteSpace($RulesetReportRequiredStatusChecksErrorMessage) -or
     -not [string]::IsNullOrWhiteSpace($RulesetReportCoveredRequiredStatusChecksErrorMessage)
   ) {
-    $rulesetReport = Get-Content -Raw -LiteralPath $resolvedFingerprintPath | ConvertFrom-Json
+    $rulesetReport = Read-ReleaseInputJson -Path $resolvedFingerprintPath
     if ([int]$rulesetReport.schema_version -ne 1) {
       $BlockingErrors.Add($RulesetReportSchemaVersionErrorMessage)
     }

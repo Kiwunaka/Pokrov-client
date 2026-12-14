@@ -163,13 +163,24 @@ function Assert-SourceOnlySummary {
     -Name "windows_bundle_verifier_summary"
 }
 
+function Get-EvidenceTimestampText {
+  param($Value)
+
+  # ConvertFrom-Json may return a typed UTC date. A plain string cast drops
+  # its offset, causing TryParse to reinterpret the value in local time.
+  if ($Value -is [datetime] -or $Value -is [datetimeoffset]) {
+    return $Value.ToString("o")
+  }
+  return [string]$Value
+}
+
 function Assert-InputGeneratedAt {
   param(
     [Parameter(Mandatory = $true)][object]$Payload,
     [Parameter(Mandatory = $true)][string]$InputName
   )
 
-  $generatedAtText = [string]$Payload.generated_at
+  $generatedAtText = Get-EvidenceTimestampText $Payload.generated_at
   if ([string]::IsNullOrWhiteSpace($generatedAtText)) {
     throw "Release evidence refused $InputName without generated_at timestamp."
   }
@@ -202,7 +213,7 @@ function Assert-RulesetReportShape {
     throw "Release evidence refused ruleset report without ok status."
   }
 
-  $checkedAtText = [string]$Report.checked_at
+  $checkedAtText = Get-EvidenceTimestampText $Report.checked_at
   $checkedAt = [datetimeoffset]::MinValue
   if (
     [string]::IsNullOrWhiteSpace($checkedAtText) -or

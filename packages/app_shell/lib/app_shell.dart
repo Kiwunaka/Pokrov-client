@@ -1025,9 +1025,17 @@ class _StaticManagedProfileBootstrapper implements ManagedProfileBootstrapper {
 }
 
 class _LocalManagedProfileStore {
-  const _LocalManagedProfileStore();
-
   static const _fileName = 'open-client-local-profile.json';
+  Future<void> _pendingMutation = Future<void>.value();
+
+  // Queue before resolving the path: even a delayed lookup for an older
+  // selection must never overwrite a subsequent removal. Report each error
+  // to its own caller without preventing the next mutation from running.
+  Future<void> _enqueue(Future<void> Function() mutate) {
+    final result = _pendingMutation.then((_) => mutate());
+    _pendingMutation = result.catchError((Object _) {});
+    return result;
+  }
 
   Future<File> _profileFile() async {
     final directory = await getApplicationSupportDirectory();
@@ -1099,7 +1107,10 @@ class _LocalManagedProfileStore {
     return (await readState()).activeProfile?.payload;
   }
 
-  Future<void> writeState(_CommunityProfileState state) async {
+  Future<void> writeState(_CommunityProfileState state) =>
+      _enqueue(() => _writeState(state));
+
+  Future<void> _writeState(_CommunityProfileState state) async {
     final file = await _profileFile();
     await file.writeAsString(
       jsonEncode(<String, Object?>{
@@ -1129,7 +1140,9 @@ class _LocalManagedProfileStore {
     );
   }
 
-  Future<void> delete() async {
+  Future<void> delete() => _enqueue(_delete);
+
+  Future<void> _delete() async {
     final file = await _profileFile();
     if (await file.exists()) {
       await file.delete();
@@ -1157,6 +1170,20 @@ class _CommunityProfileRecord {
   final String lastRefreshStatus;
   final String refreshError;
   final int entryCount;
+
+  // A file-safe name can collapse different labels (e.g. all-Cyrillic names).
+  // Identify a row by its source and original label, not its storage slug.
+  (String, String, String) get identity => (sourceKind, sourceUrl, displayName);
+
+  // A provider can supply a URL or an entire key in the label. Do not echo
+  // those on Home, in the profile summary or in import confirmations.
+  static bool hasSafeLabel(String label) =>
+      label.trim().isNotEmpty &&
+      label.length <= 96 &&
+      !RegExp(r'://|[@?&=#\x00-\x1f]').hasMatch(label);
+
+  String get publicLabel =>
+      hasSafeLabel(displayName) ? displayName.trim() : 'Локальный профиль';
 
   _CommunityProfileRecord copyWith({
     String? displayName,
@@ -1296,15 +1323,30 @@ class _CommunityProfileState {
     final byName = <String, _CommunityProfileRecord>{
       for (final profile in profiles) profile.payload.profileName: profile,
     };
+    final namesByIdentity = {
+      for (final profile in profiles)
+        profile.identity: profile.payload.profileName,
+    };
+    String? firstImportedName;
     for (final profile in incoming) {
-      byName[profile.payload.profileName] = profile;
+      final base = profile.payload.profileName;
+      final name = namesByIdentity.putIfAbsent(profile.identity, () {
+        var candidate = base;
+        for (var n = 2; byName.containsKey(candidate); n++) {
+          candidate = '$base-$n';
+        }
+        return candidate;
+      });
+      firstImportedName ??= name;
+      byName[name] = name == base
+          ? profile
+          : profile.copyWith(
+              payload: profile.payload.copyWith(profileName: name));
     }
     final values = byName.values.toList(growable: false)
       ..sort((a, b) => a.displayName.compareTo(b.displayName));
-    final active = activeProfileName ??
-        (incoming.isNotEmpty
-            ? incoming.first.payload.profileName
-            : this.activeProfileName);
+    final active =
+        activeProfileName ?? firstImportedName ?? this.activeProfileName;
     return _CommunityProfileState(
       profiles: values,
       activeProfileName:
@@ -1374,10 +1416,10 @@ class _CommunityProfileState {
 class _LocalManagedProfileBootstrapper implements ManagedProfileBootstrapper {
   _LocalManagedProfileBootstrapper({
     required ManagedProfilePayload fallback,
-    _LocalManagedProfileStore store = const _LocalManagedProfileStore(),
+    _LocalManagedProfileStore? store,
   })  : _fallback = fallback,
         _payload = fallback,
-        _store = store;
+        _store = store ?? _LocalManagedProfileStore();
 
   final _LocalManagedProfileStore _store;
   final ManagedProfilePayload _fallback;
@@ -1408,6 +1450,11 @@ class _LocalManagedProfileBootstrapper implements ManagedProfileBootstrapper {
     _loaded = true;
     await _store.writeState(_state);
     return _state;
+  }
+
+  void restoreAfterFailedImport(_CommunityProfileState previous) {
+    _state = previous;
+    _payload = previous.activeProfile?.payload ?? _fallback;
   }
 
   Future<_CommunityProfileState> saveState(
@@ -1475,13 +1522,9 @@ class _LocalManagedProfileBootstrapper implements ManagedProfileBootstrapper {
 }
 
 class _CommunityProfileImportResult {
-  const _CommunityProfileImportResult({
-    required this.record,
-    required this.displayName,
-  });
+  const _CommunityProfileImportResult({required this.record});
 
   final _CommunityProfileRecord record;
-  final String displayName;
 }
 
 class _CommunityProfileImportFailure implements Exception {
@@ -1510,7 +1553,7 @@ class _CommunityProfileImporter {
     final uri = Uri.tryParse(source);
     if (uri == null || !uri.hasScheme) {
       throw const _CommunityProfileImportFailure(
-        'This does not look like a supported proxy key.',
+        'Ключ не распознан. Проверьте формат и попробуйте снова.',
       );
     }
     final scheme = uri.scheme.toLowerCase();
@@ -1526,7 +1569,7 @@ class _CommunityProfileImporter {
       'ss' => _parseShadowsocks(source, uri),
       'vmess' => _parseVmess(source),
       _ => throw _CommunityProfileImportFailure(
-          'Unsupported key type: $scheme.',
+          'Этот формат ключа не поддерживается.',
         ),
     };
     final name = _profileNameFromSource(
@@ -1570,7 +1613,6 @@ class _CommunityProfileImporter {
       },
     };
     return _CommunityProfileImportResult(
-      displayName: name,
       record: _CommunityProfileRecord(
         displayName: name,
         sourceKind: sourceKind,
@@ -1907,6 +1949,9 @@ class _CommunityProfileImporter {
   }
 
   static String _safeProfileName(String name) {
+    if (!_CommunityProfileRecord.hasSafeLabel(name)) {
+      return 'open-client-imported';
+    }
     final normalized = name
         .toLowerCase()
         .replaceAll(RegExp(r'[^a-z0-9._-]+'), '-')
@@ -1998,6 +2043,7 @@ class _PokrovSeedShellState extends State<PokrovSeedShell>
   int _communityProfileRevision = 0;
   Timer? _communitySubscriptionRefreshTimer;
   bool _communitySubscriptionRefreshInFlight = false;
+  bool _communityQrScanInFlight = false;
 
   String _brand(String value) {
     return _brandText(value, widget.appContext.variantProfile);
@@ -2080,7 +2126,12 @@ class _PokrovSeedShellState extends State<PokrovSeedShell>
     _firstLaunchStore =
         widget.firstLaunchStore ?? const PokrovFileFirstLaunchStore();
     unawaited(_loadCommunityProfile());
-    unawaited(_loadFirstLaunchState());
+    if (widget.appContext.variantProfile.isCommunity) {
+      // Local profiles are onboarding; there is no trial or account to restore.
+      _firstLaunchStep = _FirstLaunchStep.ready;
+    } else {
+      unawaited(_loadFirstLaunchState());
+    }
     _refreshRuntimeSnapshot();
     _ensureCommunitySubscriptionRefreshTimer();
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -2444,17 +2495,33 @@ class _PokrovSeedShellState extends State<PokrovSeedShell>
         routeMode: _selectedRouteMode,
       );
       HapticFeedback.selectionClick();
-      final optimisticState = _communityProfileState.upsertAll(
+      final previous = _communityProfileState;
+      final optimisticState = previous.upsertAll(
         [imported.record],
       );
       setState(() {
         _communityProfileRevision += 1;
         _communityProfileState = optimisticState;
         _managedProfileDirty = true;
-        _runtimeHeadline =
-            'Profile imported: ${imported.displayName}. Tap Connect to apply it.';
+        _runtimeHeadline = null;
       });
-      final savedState = await importer.saveState(optimisticState);
+      final revision = _communityProfileRevision;
+      final _CommunityProfileState savedState;
+      try {
+        savedState = await importer.saveState(optimisticState);
+      } catch (_) {
+        // A later edit owns both the visible selection and the runtime profile.
+        if (!mounted || revision != _communityProfileRevision) return false;
+        importer.restoreAfterFailedImport(previous);
+        setState(() {
+          _communityProfileRevision += 1;
+          _communityProfileState = previous;
+          _managedProfileDirty = true;
+        });
+        throw const _CommunityProfileImportFailure(
+          'Не удалось сохранить профиль на устройстве. Повторите попытку.',
+        );
+      }
       if (!mounted) {
         return true;
       }
@@ -2463,7 +2530,7 @@ class _PokrovSeedShellState extends State<PokrovSeedShell>
       });
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Imported ${imported.displayName}. Tap Connect.'),
+          content: Text('Профиль добавлен: ${imported.record.publicLabel}.'),
         ),
       );
       return true;
@@ -2481,7 +2548,7 @@ class _PokrovSeedShellState extends State<PokrovSeedShell>
       }
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Could not import this key. Check the format.'),
+          content: Text('Не удалось добавить ключ. Проверьте его формат.'),
         ),
       );
       return false;
@@ -2497,6 +2564,9 @@ class _PokrovSeedShellState extends State<PokrovSeedShell>
       final fetcher =
           widget.communitySubscriptionFetcher ?? _fetchCommunitySubscription;
       final body = await fetcher(uri);
+      if (!mounted) {
+        return false;
+      }
       final imported = _CommunityProfileImporter.parseMany(
         body,
         routeMode: _selectedRouteMode,
@@ -2520,8 +2590,7 @@ class _PokrovSeedShellState extends State<PokrovSeedShell>
         _communityProfileRevision += 1;
         _communityProfileState = optimisticState;
         _managedProfileDirty = true;
-        _runtimeHeadline =
-            'Subscription imported ${records.length} profile${records.length == 1 ? '' : 's'}. Tap Connect to apply.';
+        _runtimeHeadline = null;
       });
       final savedState = await importer.saveState(optimisticState);
       if (!mounted) {
@@ -2533,7 +2602,7 @@ class _PokrovSeedShellState extends State<PokrovSeedShell>
       _ensureCommunitySubscriptionRefreshTimer();
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Imported ${records.length} subscription profile(s).'),
+          content: const Text('Профили из подписки добавлены.'),
         ),
       );
       return true;
@@ -2595,8 +2664,7 @@ class _PokrovSeedShellState extends State<PokrovSeedShell>
         _communityProfileRevision += 1;
         _communityProfileState = nextState;
         _managedProfileDirty = true;
-        _runtimeHeadline =
-            'Third-party catalog imported ${records.length} local profile${records.length == 1 ? '' : 's'}.';
+        _runtimeHeadline = null;
       });
       final savedState = await importer.saveState(nextState);
       if (!mounted) {
@@ -2646,8 +2714,7 @@ class _PokrovSeedShellState extends State<PokrovSeedShell>
       _communityProfileRevision += 1;
       _communityProfileState = nextState;
       _managedProfileDirty = true;
-      _runtimeHeadline =
-          'Third-party catalog profiles were cleared. Local keys and subscriptions were kept.';
+      _runtimeHeadline = null;
     });
     final savedState = await importer.saveState(nextState);
     if (!mounted) {
@@ -2721,6 +2788,8 @@ class _PokrovSeedShellState extends State<PokrovSeedShell>
     final fetcher =
         widget.communitySubscriptionFetcher ?? _fetchCommunitySubscription;
     try {
+      // A fetch can outlive a local edit. Never save a stale snapshot over it.
+      final revision = _communityProfileRevision;
       var nextState = _communityProfileState;
       var refreshed = 0;
       var failed = 0;
@@ -2765,9 +2834,9 @@ class _PokrovSeedShellState extends State<PokrovSeedShell>
             'Refresh failed. Keeping the last local profiles.',
           );
         }
-      }
-      if (!mounted) {
-        return;
+        if (!mounted || revision != _communityProfileRevision) {
+          return;
+        }
       }
       setState(() {
         _communityProfileRevision += 1;
@@ -2775,7 +2844,7 @@ class _PokrovSeedShellState extends State<PokrovSeedShell>
         _managedProfileDirty = refreshed > 0 || _managedProfileDirty;
         if (!quiet) {
           _runtimeHeadline = failed == 0
-              ? 'Subscription refresh updated $refreshed profile${refreshed == 1 ? '' : 's'}.'
+              ? null
               : 'Some subscriptions could not refresh. Last working profiles were kept.';
         }
       });
@@ -2804,9 +2873,10 @@ class _PokrovSeedShellState extends State<PokrovSeedShell>
 
   Future<void> _scanCommunityQr(BuildContext context) async {
     final scanner = widget.communityQrScanner;
-    if (scanner == null) {
+    if (scanner == null || _communityQrScanInFlight) {
       return;
     }
+    _communityQrScanInFlight = true;
     try {
       final scanned = await scanner(context);
       if (!mounted || scanned == null || scanned.trim().isEmpty) {
@@ -2819,9 +2889,11 @@ class _PokrovSeedShellState extends State<PokrovSeedShell>
       }
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Could not read this QR code.'),
+          content: Text('Не удалось прочитать QR-код. Попробуйте ещё раз.'),
         ),
       );
+    } finally {
+      _communityQrScanInFlight = false;
     }
   }
 
@@ -2888,7 +2960,7 @@ class _PokrovSeedShellState extends State<PokrovSeedShell>
       _communityProfileRevision += 1;
       _communityProfileState = optimisticState;
       _managedProfileDirty = true;
-      _runtimeHeadline = 'Profile selected. Tap Connect to apply it.';
+      _runtimeHeadline = null;
     });
     final savedState = await importer.saveState(optimisticState);
     if (!mounted) {
@@ -2910,9 +2982,7 @@ class _PokrovSeedShellState extends State<PokrovSeedShell>
       _communityProfileRevision += 1;
       _communityProfileState = optimisticState;
       _managedProfileDirty = true;
-      _runtimeHeadline = optimisticState.profiles.isEmpty
-          ? 'Local profile removed. Add a key to connect.'
-          : 'Profile removed. Tap Connect to apply the active profile.';
+      _runtimeHeadline = null;
     });
     final savedState = await importer.saveState(optimisticState);
     if (!mounted) {
@@ -3986,8 +4056,20 @@ class _PokrovSeedShellState extends State<PokrovSeedShell>
     final hasProvisionedAccess = !_managedProfileDirty ||
         (_runtimeSnapshot?.phase == RuntimePhase.running) ||
         ((_runtimeSnapshot?.stagedConfigPath ?? '').isNotEmpty);
+    final imports = _CommunityImports(
+      profiles: _communityProfileState,
+      onSubmit: (value) => unawaited(_redeemCodeInApp(value)),
+      scanQr: widget.communityQrScanner == null
+          ? null
+          : () => _scanCommunityQr(context),
+      catalogEnabled: widget.communityFreeCatalogEnabled,
+      onImportCatalog: _importCommunityFreeCatalog,
+      onClearCatalog: _clearCommunityFreeCatalog,
+    );
     final sections = <Widget>[
       _QuickConnectSection(
+        localImports: _localProfileBootstrapper == null ? null : imports,
+        onOpenProfiles: () => _selectTab(SeedTab.profile),
         appContext: widget.appContext,
         selectedRouteMode: _selectedRouteMode,
         runtimeSnapshot: _runtimeSnapshot,
@@ -4056,16 +4138,10 @@ class _PokrovSeedShellState extends State<PokrovSeedShell>
         runtimeSnapshot: _runtimeSnapshot,
         runtimeHeadline: _runtimeHeadline,
         onOpenWarp: _openWarpControl,
-        communityProfileState: _communityProfileState,
+        imports: imports,
         onActivateCommunityProfile: _activateCommunityProfile,
         onRemoveCommunityProfile: _removeCommunityProfile,
-        onScanCommunityQr: widget.communityQrScanner == null
-            ? null
-            : () => _scanCommunityQr(context),
         onRefreshCommunitySubscriptions: _refreshCommunitySubscriptions,
-        communityFreeCatalogEnabled: widget.communityFreeCatalogEnabled,
-        onImportCommunityFreeCatalog: _importCommunityFreeCatalog,
-        onClearCommunityFreeCatalog: _clearCommunityFreeCatalog,
       ),
     ];
 
@@ -4840,17 +4916,19 @@ class _BrandLockup extends StatelessWidget {
         fallbackText: variantProfile.fallbackMarkText,
       ),
       const SizedBox(width: 10),
-      ConstrainedBox(
-        constraints: BoxConstraints(maxWidth: center ? 220 : 180),
-        child: Text(
-          variantProfile.displayName,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                color: _SeedPalette.ink,
-                fontWeight: FontWeight.w800,
-                letterSpacing: 0,
-              ),
+      Flexible(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: center ? 220 : 180),
+          child: Text(
+            variantProfile.displayName,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                  color: _SeedPalette.ink,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 0,
+                ),
+          ),
         ),
       ),
     ];
@@ -4984,6 +5062,8 @@ class _SidebarItem extends StatelessWidget {
 class _QuickConnectSection extends StatelessWidget {
   const _QuickConnectSection({
     required this.appContext,
+    required this.localImports,
+    required this.onOpenProfiles,
     required this.selectedRouteMode,
     required this.runtimeSnapshot,
     required this.runtimeHeadline,
@@ -5007,6 +5087,8 @@ class _QuickConnectSection extends StatelessWidget {
   final String? runtimeHeadline;
   final bool runtimeBusy;
   final bool primaryConnectEnabled;
+  final _CommunityImports? localImports;
+  final VoidCallback onOpenProfiles;
   final AppFirstBonusSummary? bonusSummary;
   final bool telegramBonusBusy;
   final WarpRuntimePolicy warpPolicy;
@@ -5023,17 +5105,31 @@ class _QuickConnectSection extends StatelessWidget {
     final snapshot = runtimeSnapshot;
     final isRunning = snapshot?.phase == RuntimePhase.running;
     final isHealthyRunning = snapshot?.isCleanlyHealthy ?? false;
-    final statusLabel = _consumerProtectionStatusLabel(
-      snapshot,
-      busy: runtimeBusy,
-    );
-    final statusSummary = _consumerProtectionStatusSummary(
-      snapshot,
-      headline: runtimeHeadline,
-      hostPlatform: appContext.hostPlatform,
-      brandName: appContext.variantProfile.displayName,
-    );
-    final primaryActionEnabled = !runtimeBusy && primaryConnectEnabled;
+    final active = localImports?.profiles.activeProfile;
+    final needsProfile = localImports != null && active == null && !isRunning;
+    final unavailable = localImports != null &&
+        !isRunning &&
+        !runtimeBusy &&
+        !primaryConnectEnabled;
+    final statusLabel = switch ((needsProfile, unavailable)) {
+      (true, true) => 'Пока недоступно',
+      (true, false) => 'Нужен профиль',
+      (false, true) => 'Подключение недоступно',
+      _ => _consumerProtectionStatusLabel(snapshot, busy: runtimeBusy),
+    };
+    final setupHint = unavailable
+        ? 'Для подключения нужен системный модуль. Профили можно добавить и без него.'
+        : 'Добавьте ключ, QR-код или ссылку на подписку.';
+    final statusSummary = needsProfile || unavailable
+        ? setupHint
+        : _consumerProtectionStatusSummary(
+            snapshot,
+            headline: runtimeHeadline,
+            hostPlatform: appContext.hostPlatform,
+            brandName: appContext.variantProfile.displayName,
+          );
+    final primaryActionEnabled =
+        needsProfile || (!runtimeBusy && primaryConnectEnabled);
     final isDesktop = switch (appContext.hostPlatform) {
       HostPlatform.windows || HostPlatform.macos => true,
       HostPlatform.android || HostPlatform.ios => false,
@@ -5045,13 +5141,14 @@ class _QuickConnectSection extends StatelessWidget {
                 ? _SeedPalette.success
                 : _SeedPalette.warning
             : _SeedPalette.muted;
-    final actionLabel = runtimeBusy
-        ? 'Готовим'
-        : isRunning
-            ? 'Отключить'
-            : primaryActionEnabled
-                ? 'Подключить'
-                : 'Пока недоступно';
+    final actionLabel = switch ((needsProfile, runtimeBusy, isRunning)) {
+      (true, _, _) => 'Добавить профиль',
+      (_, true, _) => 'Готовим',
+      (_, _, true) => 'Отключить',
+      _ when !primaryActionEnabled => 'Пока недоступно',
+      _ when active != null => 'Подключиться',
+      _ => 'Подключить',
+    };
     final recoveryNotice = _motionRecoveryNotice(
       snapshot,
       headline: runtimeHeadline,
@@ -5066,6 +5163,9 @@ class _QuickConnectSection extends StatelessWidget {
             constraints: BoxConstraints(maxWidth: isDesktop ? 560 : 460),
             child: _HomeStage(
               variantProfile: appContext.variantProfile,
+              setupHint: needsProfile ? setupHint : null,
+              localProfileLabel: active?.publicLabel,
+              onOpenProfiles: onOpenProfiles,
               statusLabel: statusLabel,
               statusColor: statusColor,
               actionLabel: actionLabel,
@@ -5086,7 +5186,9 @@ class _QuickConnectSection extends StatelessWidget {
               warpPolicy: warpPolicy,
               warpRuntimeConsent: warpRuntimeConsent,
               warpBusy: warpBusy,
-              onToggleRuntime: onToggleRuntime,
+              onToggleRuntime: needsProfile
+                  ? () async => localImports!.openHub(context)
+                  : onToggleRuntime,
               onTelegramBonus: onTelegramBonus,
               onOpenConnectionDetails: () => _showInfoSheet(
                 context,
@@ -5112,6 +5214,9 @@ class _QuickConnectSection extends StatelessWidget {
 class _HomeStage extends StatefulWidget {
   const _HomeStage({
     required this.variantProfile,
+    required this.setupHint,
+    required this.localProfileLabel,
+    required this.onOpenProfiles,
     required this.statusLabel,
     required this.statusColor,
     required this.actionLabel,
@@ -5138,6 +5243,9 @@ class _HomeStage extends StatefulWidget {
   });
 
   final ClientVariantProfile variantProfile;
+  final String? setupHint;
+  final String? localProfileLabel;
+  final VoidCallback onOpenProfiles;
   final String statusLabel;
   final Color statusColor;
   final String actionLabel;
@@ -5203,6 +5311,15 @@ class _HomeStageState extends State<_HomeStage>
 
   @override
   Widget build(BuildContext context) {
+    final access = _HomeAccessStrip(
+      accessLabel: widget.accessLabel,
+      poolLabel: widget.accessPoolLabel,
+      telegramBonusLabel: widget.telegramBonusLabel,
+      telegramBonusClaimed: widget.telegramBonusClaimed,
+      onTelegramBonus: widget.onTelegramBonus,
+    );
+    final setupHint = widget.setupHint;
+    final localProfileLabel = widget.localProfileLabel;
     return Padding(
       key: const ValueKey('home-boot-reveal'),
       padding: const EdgeInsets.symmetric(horizontal: 4),
@@ -5245,13 +5362,25 @@ class _HomeStageState extends State<_HomeStage>
             controller: _revealController,
             begin: 0.2,
             end: 0.66,
-            child: _HomeAccessStrip(
-              accessLabel: widget.accessLabel,
-              poolLabel: widget.accessPoolLabel,
-              telegramBonusLabel: widget.telegramBonusLabel,
-              telegramBonusClaimed: widget.telegramBonusClaimed,
-              onTelegramBonus: widget.onTelegramBonus,
-            ),
+            child: setupHint != null
+                ? Text(
+                    setupHint,
+                    key: const ValueKey('home-community-hint'),
+                    textAlign: TextAlign.center,
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                          color: _SeedPalette.muted,
+                        ),
+                  )
+                : localProfileLabel != null
+                    ? _HomeAccessPill(
+                        key: const ValueKey('home-community-profile'),
+                        icon: Icons.manage_accounts_outlined,
+                        label: localProfileLabel,
+                        sublabel: 'Выбран профиль · Изменить',
+                        tone: _SectionTone.accent,
+                        onTap: widget.onOpenProfiles,
+                      )
+                    : access,
           ),
           if (widget.recoveryNotice != null) ...[
             const SizedBox(height: 12),
@@ -5277,6 +5406,10 @@ class _HomeStageState extends State<_HomeStage>
               onPressed: widget.actionEnabled ? widget.onToggleRuntime : null,
             ),
           ),
+          if (setupHint != null) ...[
+            const SizedBox(height: 16),
+            access,
+          ],
           const SizedBox(height: 22),
           _HomeRevealSlice(
             controller: _revealController,
@@ -5917,6 +6050,85 @@ class _SmartConnectNodeRow extends StatelessWidget {
   }
 }
 
+// Both Home and Profile open the same input sheets and use the same local
+// importer. No account or service handoff is involved in community mode.
+class _CommunityImports {
+  const _CommunityImports({
+    required this.profiles,
+    required this.onSubmit,
+    required this.scanQr,
+    required this.catalogEnabled,
+    required this.onImportCatalog,
+    required this.onClearCatalog,
+  });
+
+  final _CommunityProfileState profiles;
+  final ValueChanged<String> onSubmit;
+  final Future<void> Function()? scanQr;
+  final bool catalogEnabled;
+  final Future<void> Function() onImportCatalog;
+  final Future<void> Function() onClearCatalog;
+
+  void openHub(BuildContext context) => _showCommunityImportHubSheet(
+        context,
+        profileCount: profiles.profiles.length,
+        subscriptionSourceCount: profiles.subscriptionSourceUrls.length,
+        catalogProfileCount: profiles.catalogProfileCount,
+        hasCameraQr: scanQr != null,
+        onAddKey: () => openKey(context),
+        onAddSubscription: () => openSubscription(context),
+        onImportQr: () => openQr(context),
+        onOpenFreeCatalog: () => openCatalog(context),
+      );
+
+  void openKey(BuildContext context) => _showRedeemSheet(
+        context,
+        hintCode: '',
+        hintPlaceholder: 'vless://, ss://, trojan:// или vmess://',
+        title: 'Добавить ключ',
+        body: _communityKeyImportBody,
+        submitLabel: 'Добавить профиль',
+        onRedeem: onSubmit,
+      );
+
+  void openSubscription(BuildContext context) => _showRedeemSheet(
+        context,
+        hintCode: '',
+        hintPlaceholder: 'https://example.com/sub.txt',
+        title: 'Ссылка на подписку',
+        body: _communitySubscriptionImportBody,
+        submitLabel: 'Загрузить профили',
+        isSubscription: true,
+        onRedeem: onSubmit,
+      );
+
+  void openQr(BuildContext context) {
+    final scanner = scanQr;
+    if (scanner != null) {
+      unawaited(scanner());
+      return;
+    }
+    _showRedeemSheet(
+      context,
+      hintCode: '',
+      hintPlaceholder: 'vless://, ss://, trojan:// или vmess://',
+      title: 'Текст из QR-кода',
+      body: _communityQrImportBody,
+      submitLabel: 'Добавить профиль',
+      onRedeem: onSubmit,
+    );
+  }
+
+  void openCatalog(BuildContext context) => _showCommunityFreeCatalogSheet(
+        context,
+        enabled: catalogEnabled,
+        cachedProfileCount: profiles.catalogProfileCount,
+        cachedSourceCount: profiles.catalogSourceUrls.length,
+        onImport: onImportCatalog,
+        onClear: onClearCatalog,
+      );
+}
+
 class _ProfileSection extends StatelessWidget {
   const _ProfileSection({
     required this.appContext,
@@ -5941,14 +6153,10 @@ class _ProfileSection extends StatelessWidget {
     required this.runtimeSnapshot,
     required this.runtimeHeadline,
     required this.onOpenWarp,
-    required this.communityProfileState,
+    required this.imports,
     required this.onActivateCommunityProfile,
     required this.onRemoveCommunityProfile,
-    required this.onScanCommunityQr,
     required this.onRefreshCommunitySubscriptions,
-    required this.communityFreeCatalogEnabled,
-    required this.onImportCommunityFreeCatalog,
-    required this.onClearCommunityFreeCatalog,
   });
 
   final SeedAppContext appContext;
@@ -5973,14 +6181,10 @@ class _ProfileSection extends StatelessWidget {
   final RuntimeSnapshot? runtimeSnapshot;
   final String? runtimeHeadline;
   final Future<void> Function() onOpenWarp;
-  final _CommunityProfileState communityProfileState;
+  final _CommunityImports imports;
   final ValueChanged<String> onActivateCommunityProfile;
   final ValueChanged<String> onRemoveCommunityProfile;
-  final Future<void> Function()? onScanCommunityQr;
   final Future<void> Function() onRefreshCommunitySubscriptions;
-  final bool communityFreeCatalogEnabled;
-  final Future<void> Function() onImportCommunityFreeCatalog;
-  final Future<void> Function() onClearCommunityFreeCatalog;
 
   List<String> _bonusSummaryLines() {
     final summary = bonusSummary;
@@ -6026,6 +6230,7 @@ class _ProfileSection extends StatelessWidget {
     final usesApiServices = appContext.variantProfile.usesApiServices;
     final hasCheckoutUrl = appContext.checkoutUrl.trim().isNotEmpty;
     final hasCabinetUrl = appContext.cabinetUrl.trim().isNotEmpty;
+    final communityProfileState = imports.profiles;
     final activeCommunityProfile = communityProfileState.activeProfile;
     final hasSubscriptionRefreshFailure = communityProfileState.profiles.any(
       (profile) =>
@@ -6035,59 +6240,13 @@ class _ProfileSection extends StatelessWidget {
     final subscriptionSourceCount =
         communityProfileState.subscriptionSourceUrls.length;
     final catalogProfileCount = communityProfileState.catalogProfileCount;
-    final catalogSourceCount = communityProfileState.catalogSourceUrls.length;
     final catalogStatusValue =
         catalogProfileCount == 0 ? 'Off' : '$catalogProfileCount cached';
     final communityProfileSummary = activeCommunityProfile == null
         ? 'Add a key, scan QR, or import an HTTPS subscription. Everything stays local.'
         : subscriptionSourceCount == 0
-            ? 'Active: ${activeCommunityProfile.displayName}. Local key profile.'
-            : 'Active: ${activeCommunityProfile.displayName}. $subscriptionSourceCount subscription source(s).';
-    void openCommunityKeyImport() => _showRedeemSheet(
-          context,
-          hintCode: appContext.redeemHint,
-          hintPlaceholder: appContext.variantProfile.isOfficialPokrov
-              ? 'POKROV-XXXX-XXXX'
-              : 'vless://, ss://, trojan:// or vmess://',
-          title: 'Add profile key',
-          body: _communityKeyImportBody,
-          submitLabel: 'Save profile',
-          onRedeem: (code) => onOpenHandoff('redeem', code),
-        );
-    void openCommunitySubscriptionImport() => _showRedeemSheet(
-          context,
-          hintCode: '',
-          hintPlaceholder: 'https://example.com/sub.txt',
-          title: 'Add subscription URL',
-          body: _communitySubscriptionImportBody,
-          submitLabel: 'Import profiles',
-          onRedeem: (code) => onOpenHandoff('redeem', code),
-        );
-    void openCommunityQrImport() {
-      final scanner = onScanCommunityQr;
-      if (scanner != null) {
-        unawaited(scanner());
-        return;
-      }
-      _showRedeemSheet(
-        context,
-        hintCode: '',
-        hintPlaceholder: 'vless://, ss://, trojan:// or vmess://',
-        title: 'Import QR text',
-        body: _communityQrImportBody,
-        submitLabel: 'Import QR',
-        onRedeem: (code) => onOpenHandoff('redeem', code),
-      );
-    }
-
-    void openCommunityFreeCatalog() => _showCommunityFreeCatalogSheet(
-          context,
-          enabled: communityFreeCatalogEnabled,
-          cachedProfileCount: catalogProfileCount,
-          cachedSourceCount: catalogSourceCount,
-          onImport: onImportCommunityFreeCatalog,
-          onClear: onClearCommunityFreeCatalog,
-        );
+            ? 'Active: ${activeCommunityProfile.publicLabel}. Local key profile.'
+            : 'Active: ${activeCommunityProfile.publicLabel}. $subscriptionSourceCount subscription source(s).';
 
     return _SeedContentList(
       top: 24,
@@ -6178,23 +6337,18 @@ class _ProfileSection extends StatelessWidget {
                               ? 'Add profile key'
                               : 'Replace profile key',
                       value: usesApiServices ? 'Ввести' : 'Open',
-                      onTap: () => _showRedeemSheet(
-                        context,
-                        hintCode: appContext.redeemHint,
-                        hintPlaceholder:
-                            appContext.variantProfile.isOfficialPokrov
-                                ? 'POKROV-XXXX-XXXX'
-                                : 'vless://, ss://, trojan:// or vmess://',
-                        title: usesApiServices
-                            ? 'Код активации'
-                            : 'Add profile key',
-                        body: usesApiServices
-                            ? 'Введите код из приложения, кабинета, Telegram или письма.'
-                            : _communityKeyImportBody,
-                        submitLabel:
-                            usesApiServices ? 'Ввести код' : 'Save profile',
-                        onRedeem: (code) => onOpenHandoff('redeem', code),
-                      ),
+                      onTap: usesApiServices
+                          ? () => _showRedeemSheet(
+                                context,
+                                hintCode: appContext.redeemHint,
+                                hintPlaceholder: appContext
+                                        .variantProfile.isOfficialPokrov
+                                    ? 'POKROV-XXXX-XXXX'
+                                    : 'vless://, ss://, trojan:// or vmess://',
+                                onRedeem: (code) =>
+                                    onOpenHandoff('redeem', code),
+                              )
+                          : () => imports.openKey(context),
                     ),
                     if (!usesApiServices) ...[
                       _SettingsRow(
@@ -6202,48 +6356,36 @@ class _ProfileSection extends StatelessWidget {
                         icon: Icons.add_link_rounded,
                         title: 'Import hub',
                         value: 'Open',
-                        onTap: () => _showCommunityImportHubSheet(
-                          context,
-                          profileCount: communityProfileState.profiles.length,
-                          subscriptionSourceCount: subscriptionSourceCount,
-                          catalogProfileCount: catalogProfileCount,
-                          hasCameraQr: onScanCommunityQr != null,
-                          onAddKey: openCommunityKeyImport,
-                          onAddSubscription: openCommunitySubscriptionImport,
-                          onImportQr: openCommunityQrImport,
-                          onOpenFreeCatalog: openCommunityFreeCatalog,
-                        ),
+                        onTap: () => imports.openHub(context),
                       ),
                       _SettingsRow(
                         key: const ValueKey('profile-subscription-url-action'),
                         icon: Icons.sync_rounded,
                         title: 'Add subscription URL',
                         value: 'Refresh',
-                        onTap: openCommunitySubscriptionImport,
+                        onTap: () => imports.openSubscription(context),
                       ),
                       _SettingsRow(
                         key: const ValueKey('profile-qr-import-action'),
                         icon: Icons.qr_code_scanner_rounded,
-                        title: onScanCommunityQr == null
+                        title: imports.scanQr == null
                             ? 'Import QR text'
                             : 'Scan QR code',
-                        value: onScanCommunityQr == null ? 'Paste' : 'Camera',
-                        onTap: openCommunityQrImport,
+                        value: imports.scanQr == null ? 'Paste' : 'Camera',
+                        onTap: () => imports.openQr(context),
                       ),
                       _SettingsRow(
                         key: const ValueKey('profile-active-local-profile'),
                         icon: Icons.dns_outlined,
                         title: 'Active profile',
-                        value: activeCommunityProfile?.payload.profileName ??
-                            'None',
+                        value: activeCommunityProfile?.publicLabel ?? 'None',
                         onTap: activeCommunityProfile == null
                             ? null
                             : () => _showInfoSheet(
                                   context,
                                   title: 'Active profile',
                                   lines: [
-                                    activeCommunityProfile.displayName,
-                                    activeCommunityProfile.payload.profileName,
+                                    activeCommunityProfile.publicLabel,
                                     'Route mode: ${_routeModeShortLabel(selectedRouteMode)}',
                                   ],
                                 ),
@@ -6266,7 +6408,7 @@ class _ProfileSection extends StatelessWidget {
                         icon: Icons.public_rounded,
                         title: 'Free VPN catalog',
                         value: catalogStatusValue,
-                        onTap: openCommunityFreeCatalog,
+                        onTap: () => imports.openCatalog(context),
                       ),
                       for (final profile in communityProfileState.profiles)
                         _SettingsRow(
@@ -6277,7 +6419,7 @@ class _ProfileSection extends StatelessWidget {
                                   activeCommunityProfile?.payload.profileName
                               ? Icons.radio_button_checked_rounded
                               : Icons.radio_button_unchecked_rounded,
-                          title: profile.displayName,
+                          title: profile.publicLabel,
                           value: profile.payload.profileName ==
                                   activeCommunityProfile?.payload.profileName
                               ? 'Active'
@@ -8378,16 +8520,23 @@ void _showRedeemSheet(
   String title = 'Код активации',
   String body = 'Введите код из приложения, кабинета, Telegram или письма.',
   String submitLabel = 'Ввести код',
+  bool isSubscription = false,
 }) {
   showModalBottomSheet<void>(
     context: context,
+    isScrollControlled: true,
     showDragHandle: true,
     backgroundColor: _SeedPalette.surface,
     builder: (context) => SafeArea(
       top: false,
       child: SingleChildScrollView(
         key: const ValueKey('profile-redeem-sheet'),
-        padding: const EdgeInsets.fromLTRB(18, 0, 18, 24),
+        padding: EdgeInsets.fromLTRB(
+          18,
+          0,
+          18,
+          24 + MediaQuery.viewInsetsOf(context).bottom,
+        ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -8410,9 +8559,12 @@ void _showRedeemSheet(
             const SizedBox(height: 14),
             _RedeemFields(
               hintCode: hintCode,
-              labelText: hintPlaceholder.startsWith('POKROV-')
-                  ? 'Код активации'
-                  : 'Ключ профиля',
+              isSubscription: isSubscription,
+              labelText: isSubscription
+                  ? 'Ссылка на подписку'
+                  : hintPlaceholder.startsWith('POKROV-')
+                      ? 'Код активации'
+                      : 'Ключ профиля',
               hintPlaceholder: hintPlaceholder,
               submitLabel: submitLabel,
               onRedeem: (code) {
@@ -8433,6 +8585,7 @@ class _RedeemFields extends StatefulWidget {
     required this.labelText,
     required this.hintPlaceholder,
     required this.submitLabel,
+    required this.isSubscription,
     required this.onRedeem,
   });
 
@@ -8440,6 +8593,7 @@ class _RedeemFields extends StatefulWidget {
   final String labelText;
   final String hintPlaceholder;
   final String submitLabel;
+  final bool isSubscription;
   final ValueChanged<String> onRedeem;
 
   @override
@@ -8448,6 +8602,31 @@ class _RedeemFields extends StatefulWidget {
 
 class _RedeemFieldsState extends State<_RedeemFields> {
   late final TextEditingController _controller;
+  String? _error;
+  bool _submitted = false;
+
+  void _submit() {
+    if (_submitted) {
+      return;
+    }
+    final value = _controller.text.trim();
+    if (widget.isSubscription) {
+      final uri = Uri.tryParse(value);
+      if (uri == null ||
+          uri.host.isEmpty ||
+          RegExp(r'\s').hasMatch(value) ||
+          uri.port < 1 ||
+          uri.port > 65535 ||
+          (uri.scheme != 'https' &&
+              !(uri.scheme == 'http' &&
+                  (uri.host == 'localhost' || uri.host == '127.0.0.1')))) {
+        setState(() => _error = 'Введите HTTPS-ссылку на подписку.');
+        return;
+      }
+    }
+    _submitted = true;
+    widget.onRedeem(value);
+  }
 
   @override
   void initState() {
@@ -8469,7 +8648,17 @@ class _RedeemFieldsState extends State<_RedeemFields> {
         TextField(
           key: const ValueKey('profile-redeem-code-field'),
           controller: _controller,
+          autocorrect: false,
+          enableSuggestions: false,
+          keyboardType: widget.isSubscription ? TextInputType.url : null,
+          onChanged: (_) {
+            if (_error != null) {
+              setState(() => _error = null);
+            }
+          },
+          onSubmitted: (_) => _submit(),
           decoration: InputDecoration(
+            errorText: _error,
             labelText: widget.labelText,
             hintText: widget.hintPlaceholder,
           ),
@@ -8477,7 +8666,7 @@ class _RedeemFieldsState extends State<_RedeemFields> {
         const SizedBox(height: 12),
         FilledButton.icon(
           key: const ValueKey('profile-redeem-submit'),
-          onPressed: () => widget.onRedeem(_controller.text.trim()),
+          onPressed: _submit,
           icon: const Icon(Icons.verified_outlined),
           label: Text(widget.submitLabel),
         ),
@@ -8721,11 +8910,11 @@ class _SettingsRow extends PokrovSettingsRow {
 }
 
 const _communityKeyImportBody =
-    'Paste one VLESS, Trojan, Shadowsocks, or VMess key. The key is parsed on this device and is not sent to POKROV.';
+    'Вставьте один ключ VLESS, Trojan, Shadowsocks или VMess. Клиент обрабатывает ключ на этом устройстве.';
 const _communitySubscriptionImportBody =
-    'The client fetches the URL, parses supported keys, and stores profiles locally. Refresh runs only when you tap it or when the app returns to foreground.';
+    'Используйте HTTPS-ссылку от своего провайдера. Клиент хранит профили на устройстве и обновляет подписку вручную или автоматически, пока приложение открыто.';
 const _communityQrImportBody =
-    'Paste the decoded QR payload. Camera scanning and pasted QR text stay local and use the same profile parser.';
+    'Вставьте текст, который получили при сканировании QR-кода. Ссылку на подписку клиент запросит у провайдера.';
 const _communityCatalogSourceKind = 'third_party_catalog';
 const _communityCatalogCandidateFeedUrl =
     'https://github.com/AvenCores/goida-vpn-configs/raw/refs/heads/main/githubmirror/1.txt';
@@ -8880,7 +9069,7 @@ class _CommunityFreeCatalogSheet extends StatelessWidget {
   }
 }
 
-void _showCommunityImportHubSheet(
+Future<void> _showCommunityImportHubSheet(
   BuildContext context, {
   required VoidCallback onAddKey,
   required VoidCallback onAddSubscription,
@@ -8890,36 +9079,27 @@ void _showCommunityImportHubSheet(
   required int profileCount,
   required int subscriptionSourceCount,
   required int catalogProfileCount,
-}) {
-  showModalBottomSheet<void>(
+}) async {
+  final action = await showModalBottomSheet<VoidCallback>(
     context: context,
     showDragHandle: true,
+    isScrollControlled: true,
+    useSafeArea: true,
     backgroundColor: _SeedPalette.surface,
     builder: (sheetContext) => _CommunityImportHubSheet(
       hasCameraQr: hasCameraQr,
       profileCount: profileCount,
       subscriptionSourceCount: subscriptionSourceCount,
       catalogProfileCount: catalogProfileCount,
-      onAddKey: () {
-        Navigator.of(sheetContext).pop();
-        WidgetsBinding.instance.addPostFrameCallback((_) => onAddKey());
-      },
-      onAddSubscription: () {
-        Navigator.of(sheetContext).pop();
-        WidgetsBinding.instance
-            .addPostFrameCallback((_) => onAddSubscription());
-      },
-      onImportQr: () {
-        Navigator.of(sheetContext).pop();
-        WidgetsBinding.instance.addPostFrameCallback((_) => onImportQr());
-      },
-      onOpenFreeCatalog: () {
-        Navigator.of(sheetContext).pop();
-        WidgetsBinding.instance
-            .addPostFrameCallback((_) => onOpenFreeCatalog());
-      },
+      onAddKey: () => Navigator.pop(sheetContext, onAddKey),
+      onAddSubscription: () => Navigator.pop(sheetContext, onAddSubscription),
+      onImportQr: () => Navigator.pop(sheetContext, onImportQr),
+      onOpenFreeCatalog: () => Navigator.pop(sheetContext, onOpenFreeCatalog),
     ),
   );
+  if (context.mounted) {
+    action?.call();
+  }
 }
 
 class _CommunityImportHubSheet extends StatelessWidget {
@@ -8945,8 +9125,8 @@ class _CommunityImportHubSheet extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final qrTitle = hasCameraQr ? 'Scan QR code' : 'Import QR text';
-    final qrValue = hasCameraQr ? 'Camera' : 'Paste';
+    final qrTitle = hasCameraQr ? 'Сканировать QR-код' : 'Текст из QR-кода';
+    final qrValue = hasCameraQr ? 'Камера' : 'Вставить';
     return SafeArea(
       top: false,
       child: SingleChildScrollView(
@@ -8957,7 +9137,7 @@ class _CommunityImportHubSheet extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              'Import profiles',
+              'Добавить профиль',
               style: Theme.of(context).textTheme.titleLarge?.copyWith(
                     color: _SeedPalette.ink,
                     fontWeight: FontWeight.w800,
@@ -8965,7 +9145,7 @@ class _CommunityImportHubSheet extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             Text(
-              'Choose how to add local Open Client profiles. Keys, QR payloads, and subscription URLs stay on this device.',
+              'Ключи хранятся на этом устройстве. По ссылке на подписку клиент запрашивает профили у вашего провайдера.',
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
                     color: _SeedPalette.muted,
                     height: 1.35,
@@ -8973,7 +9153,7 @@ class _CommunityImportHubSheet extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             Text(
-              '$profileCount local profile(s) · $subscriptionSourceCount subscription source(s)',
+              'Профилей: $profileCount · Подписок: $subscriptionSourceCount',
               style: Theme.of(context).textTheme.labelMedium?.copyWith(
                     color: _SeedPalette.muted,
                     fontWeight: FontWeight.w700,
@@ -8983,15 +9163,15 @@ class _CommunityImportHubSheet extends StatelessWidget {
             _SettingsRow(
               key: const ValueKey('import-hub-key-action'),
               icon: Icons.key_rounded,
-              title: 'Add profile key',
-              value: 'Paste',
+              title: 'Ключ профиля',
+              value: 'Вставить',
               onTap: onAddKey,
             ),
             _SettingsRow(
               key: const ValueKey('import-hub-subscription-action'),
               icon: Icons.sync_rounded,
-              title: 'Add subscription URL',
-              value: 'Fetch',
+              title: 'Ссылка на подписку',
+              value: 'Загрузить',
               onTap: onAddSubscription,
             ),
             _SettingsRow(
@@ -9004,10 +9184,10 @@ class _CommunityImportHubSheet extends StatelessWidget {
             _SettingsRow(
               key: const ValueKey('import-hub-free-catalog-action'),
               icon: Icons.public_rounded,
-              title: 'Free VPN catalog',
+              title: 'Сторонний каталог',
               value: catalogProfileCount == 0
-                  ? 'Off'
-                  : '$catalogProfileCount cached',
+                  ? 'Нет профилей'
+                  : 'Сохранено: $catalogProfileCount',
               onTap: onOpenFreeCatalog,
             ),
           ],

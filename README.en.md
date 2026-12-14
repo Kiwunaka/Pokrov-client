@@ -72,6 +72,15 @@ official APK, EXE, store build, trusted signing, or live POKROV service.
 
 For people who already have a key, QR code, or subscription URL.
 
+**First use in a `community` source build**
+
+1. On the Home screen, select **Добавить профиль** (Add profile). Paste a
+   key, import a QR code, or enter a subscription URL from your provider.
+2. Check the selected profile name. Select **Подключиться** (Connect) to
+   start a connection. Importing a profile does not connect you.
+3. Wait for **Включено** (On). If the system module is missing, you can
+   still import profiles, but the connection control stays unavailable.
+
 - Neutral open-source mode without official POKROV branding.
 - No POKROV API calls by default.
 - Local import for `vless://`, `trojan://`, `ss://`, and `vmess://` keys.
