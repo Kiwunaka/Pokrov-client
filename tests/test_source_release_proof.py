@@ -18,7 +18,7 @@ def test_prepare_source_release_script_has_release_honesty_guards() -> None:
     assert "no_exe" in script
     assert "no_store_release" in script
     assert "no_trusted_signing_claim" in script
-    assert "forbiddenExtensionPattern" in script
+    assert "Get-ForbiddenSourcePaths -Paths $trackedFiles" in script
     assert "tag_object_sha" in script
     assert "cat-file" in script
     assert "Source release tags must be annotated tags" in script

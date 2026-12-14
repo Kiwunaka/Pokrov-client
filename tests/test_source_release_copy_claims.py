@@ -87,6 +87,13 @@ def test_source_release_copy_checker_accepts_rendered_note_shape(
 
     assert result.returncode == 0, result.stdout + result.stderr
 
+    # A footer saying "No APK" must not excuse a contradictory download claim.
+    with release_notes.open("a", encoding="utf-8") as out:
+        out.write("\n[Download Windows](https://example.invalid/setup.exe)\n")
+    result = _run_checker("-ReleaseNotesPath", str(release_notes))
+    assert result.returncode != 0
+    assert "binary claim" in result.stdout.lower()
+
 
 def test_source_release_preflight_runs_copy_checker() -> None:
     preflight = (ROOT / "scripts" / "source-release-preflight.ps1").read_text(

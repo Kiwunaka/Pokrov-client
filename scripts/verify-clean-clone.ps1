@@ -6,6 +6,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "source-paths.ps1")
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 if ([string]::IsNullOrWhiteSpace($Source)) {
@@ -17,6 +18,8 @@ if ($generatedWorkRoot) {
   $WorkRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("pokrov-client-clean-clone-" + [System.Guid]::NewGuid().ToString("N"))
 }
 
+# Resolve once, before Push-Location changes the base for the Python dry-run.
+$WorkRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($WorkRoot)
 $clonePath = Join-Path $WorkRoot "repo"
 $stagePath = Join-Path $WorkRoot "safe-import-stage"
 $manifestPath = Join-Path $WorkRoot "safe-import-manifest.json"
@@ -50,22 +53,11 @@ try {
   }
 
   Invoke-Step "Reject committed private or generated artifacts" {
-    Push-Location $clonePath
-    try {
-      $forbiddenPathPattern = '(^|/)(build|dist|out|artifacts|coverage|reports|logs|screenshots|screen-shots|tmp|\.tmp|\.dart_tool|\.gradle|ephemeral|node_modules|config/local|private-release-evidence)(/|$)'
-      $forbiddenExtensionPattern = '\.(dll|exe|pfx|p12|keystore|jks|pem|key|mobileprovision|cer|crt|env|apk|aab|ipa|msi|msix|dmg|pkg|zip|log)$'
-      $tracked = git ls-files
-      Assert-LastExitCode "git ls-files failed"
-      $forbidden = $tracked | Where-Object {
-        $normalized = $_ -replace '\\', '/'
-        $normalized -match $forbiddenPathPattern -or $normalized -match $forbiddenExtensionPattern
-      }
-      if ($forbidden) {
-        $forbidden | ForEach-Object { Write-Host "Forbidden tracked file: $_" -ForegroundColor Red }
-        throw "Clean clone contains forbidden generated, secret, signing, or runtime artifacts."
-      }
-    } finally {
-      Pop-Location
+    $tracked = @(Get-TrackedSourcePaths -Root $clonePath)
+    $forbidden = @(Get-ForbiddenSourcePaths -Paths $tracked)
+    if ($forbidden.Count -gt 0) {
+      $forbidden | ForEach-Object { Write-Host "Forbidden tracked file: $_" -ForegroundColor Red }
+      throw "Clean clone contains forbidden generated, secret, signing, or runtime artifacts."
     }
   }
 

@@ -219,7 +219,13 @@ def test_release_evidence_bundle_script_preserves_claim_boundaries() -> None:
         assert forbidden not in script
 
 
-def test_release_evidence_bundle_script_writes_bundle_from_fixture(tmp_path: Path) -> None:
+@pytest.mark.parametrize("time_zone", [None, "America/New_York"])
+def test_release_evidence_bundle_script_writes_bundle_from_fixture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, time_zone: str | None
+) -> None:
+    # PowerShell 7 decodes ISO Z dates as UTC DateTime, even on a non-UTC host.
+    if time_zone is not None:
+        monkeypatch.setenv("TZ", time_zone)
     preflight = tmp_path / "preflight.json"
     ruleset = tmp_path / "ruleset.json"
     proof = tmp_path / "proof.json"

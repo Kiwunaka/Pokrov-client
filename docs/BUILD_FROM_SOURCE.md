@@ -262,10 +262,11 @@ powershell -ExecutionPolicy Bypass -File .\scripts\verify-windows-bundle.ps1
 ```
 
 The Windows bundle verifier writes source-only Windows bundle proof under
-ignored `build/windows-bundle-verifier/`. It checks the public Windows shell
-source paths and refuses committed Windows binaries, archives, signing files,
-or local runtime artifacts. It does not build, sign, package, publish, or
-download runtime artifacts.
+ignored `build/windows-bundle-verifier/`. Run it from a Git checkout, not an
+extracted archive: required Windows source files must be present on disk and
+tracked in the index. The verifier refuses tracked Windows binaries, archives
+and signing files. It does not build, sign, package, publish, or download
+runtime artifacts.
 
 ## Clean Clone Proof
 
@@ -281,6 +282,16 @@ For a faster source-boundary-only pass:
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\verify-clean-clone.ps1 -SkipFlutterTests
 ```
+
+To inspect a dry-run, pass an unused `-WorkRoot` directory. Relative paths
+are resolved from your starting location. The clone and
+`safe-import-manifest.json` are retained there. A missing source directory
+or a scan with no allowlisted files is an error.
+
+The clean-clone check and source archive preparation both reject local SDK
+settings and native artifacts such as Android `.aar` and `.so` files or Windows
+`.dll` files. Archive checks apply to the requested commit, not the current
+working tree. Non-ASCII names are supported.
 
 The GitHub Actions CI workflow runs the source-import tests, source-release
 preflight smoke, a clean-clone source-boundary pass, `flutter analyze`, the

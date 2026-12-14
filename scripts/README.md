@@ -28,6 +28,10 @@ Current helpers:
   not commit, ship, sign, or approve runtime binaries
 - `prepare-source-release.ps1`: creates a source-only archive proof manifest with commit SHA, SHA-256, and explicit no-APK/no-EXE/no-store/no-signing flags
 - `render-source-release-notes.ps1`: renders a source-only GitHub Release body from a `prepare-source-release.ps1` proof manifest and refuses manifests that do not preserve source-only honesty flags
+- `python -m tools.release_checklist`: inspect local Android and Windows
+  build output layouts and remaining release blockers without running binaries.
+  Pass `--json` or `--require-output android` / `--require-output windows`.
+  The copy checker invokes it to reject conflicting binary announcements.
 - `check-source-release-copy.ps1`: checks the release policy, checklist, template, renderer, and optionally a rendered release note for source-only claim boundaries
 - `source-release-preflight.ps1`: runs the source release gate, runs the
   Windows bundle verifier, creates the proof archive/manifest, renders
@@ -105,6 +109,9 @@ Current helpers:
   input summaries or artifact files whose current SHA-256 no longer matches the
   packet; it does not merge, tag, push, publish, upload assets, or create a
   GitHub Release
+- `source-paths.ps1`: shared Git path reader for the Windows verifier,
+  clean-clone check and source release proof. The latter two share the same
+  source-only file policy.
 - `verify-windows-bundle.ps1`: Windows bundle verifier for source-only Windows
   bundle proof; checks required Windows shell source paths and rejects
   committed Windows binaries, archives, signing files, or local runtime

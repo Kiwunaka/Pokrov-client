@@ -238,3 +238,20 @@ handoff_token=short-cabinet-token
 """
 
     assert scan_text(text) == []
+
+
+@pytest.mark.parametrize("kind", ["missing", "file", "empty", "no-match"])
+def test_import_refuses_a_no_op_scan(tmp_path: Path, kind: str) -> None:
+    source = tmp_path / "source"
+    staging = tmp_path / "staging"
+    if kind == "file":
+        write(source, "not a source tree")
+    elif kind == "empty":
+        source.mkdir()
+    elif kind == "no-match":
+        write(source / "ignored.txt", "not a Dart file")
+
+    policy = ImportPolicy(allow=["**/*.dart"])
+    with pytest.raises(ValueError, match="source directory"):
+        plan_import(source, staging, policy)
+    assert not staging.exists()

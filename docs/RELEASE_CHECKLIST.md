@@ -2,6 +2,35 @@
 
 Use this checklist before publishing a public source or binary release.
 
+## Check local build outputs
+
+Run from the repository root:
+
+```powershell
+python -m tools.release_checklist
+python -m tools.release_checklist --json --require-output android --require-output windows
+```
+
+- The first command reports missing or incomplete outputs without blocking a
+  source-only release. The second exits non-zero if either output is missing
+  or incomplete. Request just one platform by omitting the other flag.
+- Android: checks the standard Flutter release APK, manifest and DEX entries,
+  plus matching Flutter and app libraries for one ABI. If missing, run
+  `flutter build apk --release` from `apps/android_shell` after following
+  [Build from source](BUILD_FROM_SOURCE.md).
+- Windows: checks the configured release directory, required non-empty files
+  and runner PE header. If missing, run `flutter build windows --release` in
+  `apps/windows_shell` on a Windows build host.
+- `layout_found` means only that the output has the expected structure. It
+  does not verify signatures, freshness, the commit, device behavior or
+  public distribution approval. The check never executes the binaries.
+  Review the remaining platform blockers separately.
+- The existing copy checker invokes this checklist during preflight and the
+  publication dry-run. Extra package, binary or store claims in the rendered
+  notes fail the check even when the standard disclaimers remain. Keep the
+  renderer's original disclaimers and describe changes as source features.
+  This conservative wording check does not replace manual review.
+
 ## Source
 
 - `flutter analyze` passes for changed packages.

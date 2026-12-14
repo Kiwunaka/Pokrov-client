@@ -10,6 +10,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "source-paths.ps1")
 
 $root = Split-Path -Parent $PSScriptRoot
 if ([string]::IsNullOrWhiteSpace($OutDir)) {
@@ -77,13 +78,8 @@ try {
 
   $commitSha = (Invoke-Git @("rev-parse", "$Ref^{}") | Select-Object -First 1)
   $commitDate = (Invoke-Git @("show", "-s", "--format=%cI", $commitSha) | Select-Object -First 1)
-  $trackedFiles = @(Invoke-Git @("ls-tree", "-r", "--name-only", $commitSha))
-  $forbiddenPathPattern = '(^|/)(build|dist|out|artifacts|coverage|reports|logs|screenshots|screen-shots|tmp|\.tmp|\.dart_tool|\.gradle|ephemeral|node_modules|config/local|private-release-evidence)(/|$)'
-  $forbiddenExtensionPattern = '\.(dll|exe|pfx|p12|keystore|jks|pem|key|mobileprovision|cer|crt|env|apk|aab|ipa|msi|msix|dmg|pkg|zip|log)$'
-  $forbiddenFiles = @($trackedFiles | Where-Object {
-      $normalized = $_ -replace '\\', '/'
-      $normalized -match $forbiddenPathPattern -or $normalized -match $forbiddenExtensionPattern
-    })
+  $trackedFiles = @(Get-TrackedSourcePaths -Root $root -CommitSha $commitSha)
+  $forbiddenFiles = @(Get-ForbiddenSourcePaths -Paths $trackedFiles)
 
   if ($forbiddenFiles.Count -gt 0) {
     $forbiddenFiles | ForEach-Object { Write-Host "Forbidden source-release file: $_" -ForegroundColor Red }

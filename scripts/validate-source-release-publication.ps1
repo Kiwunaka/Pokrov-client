@@ -13,6 +13,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "release-input.ps1")
 $root = Split-Path -Parent $PSScriptRoot
 $defaultOutputDir = "build\source-release-publication"
 $expectedRulesetRepository = "Kiwunaka/Pokrov-client"
@@ -133,7 +134,7 @@ function Assert-RulesetReportInputFingerprintIntegrity {
     throw "Publication dry-run refused evidence bundle github ruleset report fingerprint mismatch."
   }
 
-  $rulesetReport = Get-Content -Raw -LiteralPath $resolvedFingerprintPath | ConvertFrom-Json
+  $rulesetReport = Read-ReleaseInputJson -Path $resolvedFingerprintPath
   if ([int]$rulesetReport.schema_version -ne 1) {
     throw "Publication dry-run refused ruleset report without schema_version 1."
   }
@@ -294,7 +295,7 @@ try {
   }
   New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
 
-  $evidence = Get-Content -Raw -LiteralPath $resolvedEvidenceBundlePath | ConvertFrom-Json
+  $evidence = Read-ReleaseInputJson -Path $resolvedEvidenceBundlePath
   Assert-InputGeneratedAt -Payload $evidence -InputName "evidence bundle"
   if ($evidence.tag -ne $Tag) {
     throw "Evidence bundle tag '$($evidence.tag)' does not match $Tag."

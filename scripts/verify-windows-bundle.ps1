@@ -3,6 +3,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "source-paths.ps1")
 $root = Split-Path -Parent $PSScriptRoot
 $seedPath = Join-Path $root "config\windows-bundle-verifier.seed.json"
 $defaultOutput = Join-Path $root "build\windows-bundle-verifier"
@@ -27,9 +28,16 @@ $seed = Get-Content -Raw -LiteralPath $seedPath | ConvertFrom-Json
 $missingRequired = [System.Collections.Generic.List[string]]::new()
 $forbiddenArtifacts = [System.Collections.Generic.List[string]]::new()
 
+$trackedPaths = @()
+try {
+  $trackedPaths = @(Get-TrackedSourcePaths -Root $root)
+} catch {
+  $errors.Add("Could not verify the Git index: $($_.Exception.Message)")
+}
+
 foreach ($relativePath in @($seed.required_paths)) {
   $fullPath = Join-Path $root $relativePath
-  if (-not (Test-Path -LiteralPath $fullPath)) {
+  if ($trackedPaths -cnotcontains $relativePath -or -not (Test-Path -LiteralPath $fullPath -PathType Leaf)) {
     $missingRequired.Add($relativePath)
   }
 }
@@ -41,8 +49,11 @@ foreach ($relativeRoot in @($seed.scan_roots)) {
     continue
   }
 
-  $trackedPaths = @(git -C $root ls-files -- $relativeRoot)
+  $prefix = $relativeRoot.TrimEnd('/') + '/'
   foreach ($repoPath in $trackedPaths) {
+    if (-not $repoPath.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+      continue
+    }
     $extension = [System.IO.Path]::GetExtension($repoPath).ToLowerInvariant()
     $isAllowed = @($seed.allowed_committed_files) -contains $repoPath
     if ((@($seed.forbidden_committed_extensions) -contains $extension) -and -not $isAllowed) {
@@ -52,7 +63,7 @@ foreach ($relativeRoot in @($seed.scan_roots)) {
 }
 
 foreach ($relativePath in $missingRequired) {
-  $errors.Add("Missing required Windows source path: $relativePath")
+  $errors.Add("Missing or untracked required Windows source file: $relativePath")
 }
 
 foreach ($relativePath in $forbiddenArtifacts) {

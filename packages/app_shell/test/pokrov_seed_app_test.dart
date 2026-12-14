@@ -3540,9 +3540,8 @@ void main() {
 
     expect(
         find.byKey(const ValueKey('profile-import-hub-sheet')), findsOneWidget);
-    expect(find.text('Import profiles'), findsOneWidget);
-    expect(find.text('0 local profile(s) · 0 subscription source(s)'),
-        findsOneWidget);
+    expect(find.text('Добавить профиль'), findsOneWidget);
+    expect(find.text('Профилей: 0 · Подписок: 0'), findsOneWidget);
     expect(find.byKey(const ValueKey('import-hub-key-action')), findsOneWidget);
     expect(find.byKey(const ValueKey('import-hub-subscription-action')),
         findsOneWidget);
@@ -3691,7 +3690,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byKey(const ValueKey('profile-redeem-sheet')), findsOneWidget);
-    expect(find.text('Add profile key'), findsWidgets);
+    expect(find.text('Добавить ключ'), findsOneWidget);
   });
 
   testWidgets('community profile screen removes a local profile',
@@ -3760,6 +3759,201 @@ void main() {
     expect(find.text('None'), findsWidgets);
     expect(find.byKey(const ValueKey('profile-remove-local-profile')),
         findsNothing);
+  });
+
+  group('community profile edits', () {
+    const workKey = 'trojan://fixture@work.example.invalid:443#Work';
+    const url = 'https://example.invalid/profiles.txt';
+    final field = find.byKey(const ValueKey('profile-redeem-code-field'));
+    final submit = find.byKey(const ValueKey('profile-redeem-submit'));
+    final work =
+        find.byKey(const ValueKey('profile-local-profile-open-client-work'));
+
+    Future<void> openProfiles(
+      WidgetTester tester, {
+      Future<String> Function(Uri)? fetch,
+      CommunityQrScanner? scan,
+    }) async {
+      await tester.pumpWidget(
+        PokrovSeedApp(
+          appContext: buildSeedAppContext(hostPlatform: HostPlatform.android),
+          communitySubscriptionFetcher: fetch,
+          communityQrScanner: scan,
+        ),
+      );
+      await tester.pumpAndSettle();
+      await _completeFirstLaunchIfPresent(tester);
+      await _tapNav(tester, 'nav-profile');
+    }
+
+    Future<void> tapRow(WidgetTester tester, String key) async {
+      final action = find.byKey(ValueKey(key));
+      await tester.dragUntilVisible(
+        action,
+        find.byType(Scrollable).first,
+        const Offset(0, -180),
+        maxIteration: 12,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(action);
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> enterAndSubmit(WidgetTester tester, String value) async {
+      await tester.enterText(field, value);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(submit);
+      await tester.pumpAndSettle();
+      await tester.tap(submit);
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('invalid subscription keeps the draft and the active profile',
+        (tester) async {
+      final requests = <Uri>[];
+      await openProfiles(tester, fetch: (uri) async {
+        requests.add(uri);
+        return 'not a subscription';
+      });
+      await _openRedeemSheetFromProfile(tester);
+      await enterAndSubmit(tester, workKey);
+      expect(work, findsOneWidget);
+
+      await tapRow(tester, 'profile-subscription-url-action');
+      for (final invalid in [
+        'https:///missing-host',
+        'https://example.invalid:65536/profiles',
+        'http://example.invalid/insecure',
+        'https://example.invalid/has a space',
+        'trojan://fixture@other.example.invalid:443#Other',
+        '',
+      ]) {
+        await enterAndSubmit(tester, invalid);
+        expect(field, findsOneWidget);
+        final input = tester.widget<TextField>(field);
+        expect(input.controller!.text, invalid);
+        expect(input.decoration!.errorText, isNotEmpty);
+        expect(requests, isEmpty);
+      }
+
+      await enterAndSubmit(tester, '  $url  ');
+      expect(field, findsNothing);
+      expect(requests, [Uri.parse(url)]);
+      expect(work, findsOneWidget);
+      expect(find.descendant(of: work, matching: find.text('Active')),
+          findsOneWidget);
+      expect(find.text('Other'), findsNothing);
+    });
+
+    testWidgets('colliding Cyrillic names keep their IDs when a feed reorders',
+        (tester) async {
+      final home =
+          'trojan://fixture@home.example.invalid:443#${Uri.encodeComponent('Дом')}';
+      final office =
+          'trojan://fixture@office.example.invalid:443#${Uri.encodeComponent('Работа')}';
+      var requests = 0;
+      await openProfiles(tester, fetch: (uri) async {
+        requests++;
+        return requests == 1 ? '$home\n$office' : '$office\n$home\n$office';
+      });
+      await tapRow(tester, 'profile-subscription-url-action');
+      await enterAndSubmit(tester, url);
+
+      final first = find
+          .byKey(const ValueKey('profile-local-profile-open-client-imported'));
+      final second = find.byKey(
+          const ValueKey('profile-local-profile-open-client-imported-2'));
+      void expectStableRows() {
+        expect(find.descendant(of: first, matching: find.text('Дом')),
+            findsOneWidget);
+        expect(find.descendant(of: second, matching: find.text('Работа')),
+            findsOneWidget);
+        expect(find.descendant(of: first, matching: find.text('Active')),
+            findsOneWidget);
+        expect(find.text('Работа'), findsOneWidget);
+      }
+
+      expectStableRows();
+      await tapRow(tester, 'profile-refresh-subscriptions-action');
+      expect(requests, 2);
+      expectStableRows();
+    });
+
+    testWidgets('colliding subscription cannot replace a local key',
+        (tester) async {
+      var requests = 0;
+      await openProfiles(tester, fetch: (uri) async {
+        requests++;
+        return 'trojan://fixture@feed.example.invalid:443#Work';
+      });
+      await _openRedeemSheetFromProfile(tester);
+      await enterAndSubmit(tester, workKey);
+      final imported = find
+          .byKey(const ValueKey('profile-local-profile-open-client-work-2'));
+      for (var i = 0; i < 2; i++) {
+        await tapRow(tester, 'profile-subscription-url-action');
+        await enterAndSubmit(tester, url);
+        expect(work, findsOneWidget);
+        expect(imported, findsOneWidget);
+        expect(find.descendant(of: imported, matching: find.text('Active')),
+            findsOneWidget);
+        expect(
+            find.byKey(
+                const ValueKey('profile-local-profile-open-client-work-3')),
+            findsNothing);
+      }
+      expect(requests, 2);
+      await tapRow(tester, 'profile-remove-local-profile');
+      expect(imported, findsNothing);
+      expect(find.descendant(of: work, matching: find.text('Active')),
+          findsOneWidget);
+      expect(find.byKey(const ValueKey('profile-refresh-subscriptions-action')),
+          findsNothing);
+    });
+
+    testWidgets('a late refresh cannot restore a removed profile',
+        (tester) async {
+      var calls = 0;
+      final refresh = Completer<String>();
+      await openProfiles(tester, fetch: (uri) async {
+        calls++;
+        if (calls == 1) return workKey;
+        return refresh.future;
+      });
+      await tapRow(tester, 'profile-subscription-url-action');
+      await enterAndSubmit(tester, url);
+      await tapRow(tester, 'profile-refresh-subscriptions-action');
+      expect(calls, 2);
+      await tapRow(tester, 'profile-remove-local-profile');
+      expect(work, findsNothing);
+
+      refresh.complete(workKey);
+      await tester.pumpAndSettle();
+      expect(work, findsNothing);
+      expect(find.byKey(const ValueKey('profile-refresh-subscriptions-action')),
+          findsNothing);
+      expect(find.text('None'), findsWidgets);
+    });
+
+    testWidgets('QR scans ignore repeated taps and unlock after cancellation',
+        (tester) async {
+      var calls = 0;
+      final pending = Completer<String?>();
+      await openProfiles(tester, scan: (context) async {
+        calls++;
+        if (calls == 1) return pending.future;
+        return workKey;
+      });
+      await tapRow(tester, 'profile-qr-import-action');
+      await tapRow(tester, 'profile-qr-import-action');
+      expect(calls, 1);
+      pending.complete(null);
+      await tester.pumpAndSettle();
+      expect(work, findsNothing);
+      await tapRow(tester, 'profile-qr-import-action');
+      expect(calls, 2);
+      expect(work, findsOneWidget);
+    });
   });
 
   testWidgets('community client imports a subscription URL with many profiles',

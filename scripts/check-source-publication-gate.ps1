@@ -4,6 +4,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "release-input.ps1")
 
 $root = Split-Path -Parent $PSScriptRoot
 $seedPath = Join-Path $root "config\source-publication-gate.seed.json"
@@ -86,7 +87,7 @@ try {
     throw "Source publication gate input source_publication_packet must stay under build\source-publication-packet."
   }
 
-  $packet = Get-Content -Raw -LiteralPath $PacketPath | ConvertFrom-Json
+  $packet = Read-ReleaseInputJson -Path $PacketPath
   $blockingErrors = [System.Collections.Generic.List[string]]::new()
   $tag = [string]$packet.tag
   if ([string]::IsNullOrWhiteSpace($tag)) {
